@@ -17,14 +17,13 @@ def load():
 
 def grad_cam(model, batch, class_id):
     base = model.get_layer("efficientnetb0")
-    head = model.layers[model.layers.index(base) + 1:]
     with tf.GradientTape() as tape:
         features = base(batch, training=False)
         tape.watch(features)
-        y = features
-        for layer in head:
-            y = layer(y, training=False)
-        score = y[:, class_id]
+        # use the score before softmax: softmax flattens gradients when confidence is high
+        dense = model.layers[-1]
+        pooled = tf.reduce_mean(features, axis=(1, 2))
+        score = tf.matmul(pooled, dense.kernel)[:, class_id] + dense.bias[class_id]
     grads = tape.gradient(score, features)
     weights = tf.reduce_mean(grads, axis=(1, 2), keepdims=True)
     heat = tf.nn.relu(tf.reduce_sum(weights * features, axis=-1))[0]
@@ -69,9 +68,12 @@ if file:
     heat = grad_cam(model, batch, best)
     small = image.resize((224, 224))
     colour = matplotlib.colormaps["jet"](heat)[..., :3]
-    colour = Image.fromarray((colour * 255).astype("uint8")).resize((224, 224))
+    colour = Image.fromarray((colour * 255).astype("uint8")).resize((224, 224), Image.BICUBIC)
+    # tint only the areas that mattered, so the rest of the leaf stays visible
+    mask = Image.fromarray((heat * 255).astype("uint8")).resize((224, 224), Image.BICUBIC)
+    mask = mask.point(lambda v: int(v * 0.6))
     left, right = st.columns(2)
     left.image(small, caption="Your photo")
-    right.image(Image.blend(small, colour, 0.4), caption="Where the model looked (Grad-CAM)")
+    right.image(Image.composite(colour, small, mask), caption="Where the model looked (Grad-CAM)")
     st.caption("Student project. It only knows the plants it was trained on. "
                "Confirm with a local agriculture expert before treating crops.")
